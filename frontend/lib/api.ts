@@ -9,6 +9,7 @@ import type {
   Job,
   Segment,
   SpeakerTurn,
+  TrainingReadiness,
 } from "@/types/episodes";
 
 const API_BASE_URL =
@@ -92,6 +93,10 @@ export function createDatasetExport(): Promise<DatasetExport> {
 
 export function getLatestDatasetExport(): Promise<DatasetExport | null> {
   return request<DatasetExport | null>("/api/exports/latest");
+}
+
+export function getTrainingReadiness(): Promise<TrainingReadiness> {
+  return request<TrainingReadiness>("/api/training/readiness");
 }
 
 export function getDatasetExportFileUrl(split: string, exportId?: string): string {

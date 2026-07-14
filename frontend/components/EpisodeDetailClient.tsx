@@ -3,19 +3,24 @@
 import {
   ArrowLeft,
   Captions,
+  Check,
   Download,
   ExternalLink,
   GitBranch,
   RefreshCw,
   RotateCcw,
   Scissors,
+  SkipForward,
   SlidersHorizontal,
+  StepBack,
+  StepForward,
   UserRound,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 
+import { StatusBadge } from "@/components/StatusBadge";
 import {
   diarizeEpisodeAudio,
   downloadEpisodeAudio,
@@ -42,7 +47,6 @@ import type {
   Segment,
   SpeakerTurn,
 } from "@/types/episodes";
-import { StatusBadge } from "@/components/StatusBadge";
 
 const REVIEW_STATUSES: { value: ReviewStatus; label: string }[] = [
   { value: "unreviewed", label: "Unreviewed" },
@@ -51,37 +55,28 @@ const REVIEW_STATUSES: { value: ReviewStatus; label: string }[] = [
   { value: "excluded", label: "Excluded" },
 ];
 
-const CANONICAL_SPEAKERS = [
-  "Benjamin",
-  "Oren",
-  "Guest",
-  "Unknown",
-  "Overlap",
-  "Ad",
-  "Music",
-  "Skip",
-  "Mixed",
-];
+const SPEAKER_CYCLE = ["SPEAKER_00", "SPEAKER_01", "Unknown"];
+const SPEAKER_MAP_TARGETS = ["Benjamin", "Oren", "Guest", "Unknown"];
+const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+
+type EpisodeTab = "original" | "updated" | "updater";
 
 type EditableTurn = {
-  clientId: string;
   id: number | null;
   startTime: number;
   endTime: number;
   sortOrder: number;
   baselineText: string;
   baselineSpeaker: string;
-  correctedText: string;
-  correctedSpeaker: string;
+  correctedText: string | null;
+  correctedSpeaker: string | null;
   reviewStatus: ReviewStatus;
-  notes: string;
+  notes: string | null;
   manualSplit: boolean;
   splitSourceTurnId: number | null;
   splitSourceText: string | null;
   sourceSegmentId: number | null;
   sourceSpeakerTurnId: number | null;
-  selectionStart: number;
-  selectionEnd: number;
 };
 
 export function EpisodeDetailClient({ episodeId }: { episodeId: number }) {
@@ -90,6 +85,7 @@ export function EpisodeDetailClient({ episodeId }: { episodeId: number }) {
   const [speakerTurns, setSpeakerTurns] = useState<SpeakerTurn[]>([]);
   const [chunks, setChunks] = useState<Chunk[]>([]);
   const [chunksAvailable, setChunksAvailable] = useState(true);
+  const [activeTab, setActiveTab] = useState<EpisodeTab>("updater");
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -117,19 +113,12 @@ export function EpisodeDetailClient({ episodeId }: { episodeId: number }) {
           listEpisodeSegments(episodeId),
           listEpisodeSpeakerTurns(episodeId),
           listEpisodeChunks(episodeId),
-      ]);
+        ]);
 
-      if (segmentResult.status === "fulfilled") {
-        setSegments(segmentResult.value);
-      } else {
-        setSegments([]);
-      }
-
-      if (speakerTurnResult.status === "fulfilled") {
-        setSpeakerTurns(speakerTurnResult.value);
-      } else {
-        setSpeakerTurns([]);
-      }
+      setSegments(segmentResult.status === "fulfilled" ? segmentResult.value : []);
+      setSpeakerTurns(
+        speakerTurnResult.status === "fulfilled" ? speakerTurnResult.value : [],
+      );
 
       if (chunkResult.status === "fulfilled") {
         setChunksAvailable(true);
@@ -153,70 +142,38 @@ export function EpisodeDetailClient({ episodeId }: { episodeId: number }) {
   }, [episodeId]);
 
   async function handleDownload() {
-    setAction("download");
-    setError(null);
-    setMessage(null);
-    try {
-      const job = await downloadEpisodeAudio(episodeId);
-      await waitForEpisodeJob(job, "Audio downloaded");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Audio download failed");
-    } finally {
-      setAction(null);
-    }
+    await runEpisodeJob("download", () => downloadEpisodeAudio(episodeId), "Audio downloaded");
   }
 
   async function handleNormalize() {
-    setAction("normalize");
-    setError(null);
-    setMessage(null);
-    try {
-      const job = await normalizeEpisodeAudio(episodeId);
-      await waitForEpisodeJob(job, "Audio normalized");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Audio normalization failed");
-    } finally {
-      setAction(null);
-    }
+    await runEpisodeJob("normalize", () => normalizeEpisodeAudio(episodeId), "Audio normalized");
   }
 
   async function handleTranscribe() {
-    setAction("transcribe");
-    setError(null);
-    setMessage(null);
-    try {
-      const job = await transcribeEpisodeAudio(episodeId);
-      await waitForEpisodeJob(job, "Transcript saved");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Audio transcription failed");
-    } finally {
-      setAction(null);
-    }
+    await runEpisodeJob("transcribe", () => transcribeEpisodeAudio(episodeId), "Transcript saved");
   }
 
   async function handleDiarize() {
-    setAction("diarize");
-    setError(null);
-    setMessage(null);
-    try {
-      const job = await diarizeEpisodeAudio(episodeId);
-      await waitForEpisodeJob(job, "Diarization saved");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Audio diarization failed");
-    } finally {
-      setAction(null);
-    }
+    await runEpisodeJob("diarize", () => diarizeEpisodeAudio(episodeId), "Diarization saved");
   }
 
   async function handleChunk() {
-    setAction("chunk");
+    await runEpisodeJob("chunk", () => generateEpisodeChunks(episodeId), "Review chunks generated");
+  }
+
+  async function runEpisodeJob(
+    actionName: Exclude<typeof action, "split" | "speaker-map" | null>,
+    startJob: () => Promise<Job>,
+    successMessage: string,
+  ) {
+    setAction(actionName);
     setError(null);
     setMessage(null);
     try {
-      const job = await generateEpisodeChunks(episodeId);
-      await waitForEpisodeJob(job, "Review chunks generated");
+      const job = await startJob();
+      await waitForEpisodeJob(job, successMessage);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Chunk generation failed");
+      setError(err instanceof Error ? err.message : "Episode action failed");
     } finally {
       setAction(null);
     }
@@ -295,12 +252,13 @@ export function EpisodeDetailClient({ episodeId }: { episodeId: number }) {
     return <div className="panel notice error">{error ?? "Episode not found"}</div>;
   }
 
-  const speakerOptions = buildSpeakerOptions(
-    chunks,
-    segments,
-    episode.speaker_label_map,
-  );
-  const machineSpeakerLabels = buildMachineSpeakerLabels(chunks, segments);
+  const speakerMap = episode.speaker_label_map ?? {};
+  const mapSpeaker = (speaker: string | null | undefined) =>
+    resolveSpeakerLabel(speaker, speakerMap);
+  const speakerLabels = buildSpeakerMapLabels(chunks, segments, speakerTurns);
+  const reviewedChunks = chunks.filter(
+    (chunk) => chunk.review_status === "reviewed",
+  ).length;
 
   return (
     <>
@@ -339,14 +297,7 @@ export function EpisodeDetailClient({ episodeId }: { episodeId: number }) {
         />
       </div>
 
-      <SpeakerMapEditor
-        labels={machineSpeakerLabels}
-        speakerMap={episode.speaker_label_map ?? {}}
-        saving={action === "speaker-map"}
-        onSave={handleSpeakerMapSave}
-      />
-
-      <section className="panel" style={{ marginTop: 18 }}>
+      <section className="panel action-panel">
         <div className="ingest-bar">
           <button
             className="button"
@@ -427,212 +378,258 @@ export function EpisodeDetailClient({ episodeId }: { episodeId: number }) {
         {error ? <div className="notice error">{error}</div> : null}
       </section>
 
-      <section className="panel transcript-panel">
-        <div className="transcript-heading">
-          <h2>Baseline Transcript</h2>
-          <span>
-            {segments.length} segments / {speakerTurns.length} speaker turns
-          </span>
+      <section className="panel transcript-tabs-panel">
+        <div className="episode-tabs" role="tablist" aria-label="Transcript views">
+          <TabButton
+            active={activeTab === "original"}
+            label="Original transcript"
+            onClick={() => setActiveTab("original")}
+          />
+          <TabButton
+            active={activeTab === "updated"}
+            label="Updated transcript"
+            onClick={() => setActiveTab("updated")}
+          />
+          <TabButton
+            active={activeTab === "updater"}
+            label="Transcript updater"
+            onClick={() => setActiveTab("updater")}
+          />
         </div>
-        {segments.length > 0 ? (
-          <ol className="segment-list">
-            {segments.map((segment) => (
-              <li key={segment.id} className="segment-row">
-                <div className="segment-time">
-                  {formatTimestamp(segment.start_time)} -{" "}
-                  {formatTimestamp(segment.end_time)}
-                </div>
-                <div className="segment-text">
-                  <span>{segment.baseline_speaker}: </span>
-                  {segment.baseline_text}
-                </div>
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <div className="empty-state">No baseline transcript yet</div>
-        )}
-      </section>
 
-      <section className="panel transcript-panel">
-        <div className="transcript-heading">
-          <h2>Review Chunks</h2>
-          <span>
-            {chunks.filter((chunk) => chunk.review_status === "reviewed").length}/
-            {chunks.length} reviewed
-          </span>
-        </div>
-        {chunks.length > 0 ? (
-          <ol className="segment-list">
-            {chunks.map((chunk, index) => (
-              <li key={chunk.id} className="segment-row chunk-row">
-                <div className="segment-time">
-                  {formatTimestamp(chunk.start_time)} -{" "}
-                  {formatTimestamp(chunk.end_time)}
-                </div>
-                <div className="segment-text">
-                  <ChunkEditor
-                    chunk={chunk}
-                    previousChunk={chunks[index - 1] ?? null}
-                    nextChunk={chunks[index + 1] ?? null}
-                    speakerOptions={speakerOptions}
-                    onSave={handleChunkUpdate}
-                  />
-                </div>
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <div className="empty-state">No review chunks yet</div>
-        )}
+        {activeTab === "original" ? (
+          <OriginalTranscriptTab
+            segments={segments}
+            speakerTurns={speakerTurns}
+            mapSpeaker={mapSpeaker}
+          />
+        ) : null}
+        {activeTab === "updated" ? (
+          <UpdatedTranscriptTab chunks={chunks} mapSpeaker={mapSpeaker} />
+        ) : null}
+        {activeTab === "updater" ? (
+          <TranscriptUpdater
+            chunks={chunks}
+            speakerLabels={speakerLabels}
+            speakerMap={speakerMap}
+            savingSpeakerMap={action === "speaker-map"}
+            reviewedChunks={reviewedChunks}
+            mapSpeaker={mapSpeaker}
+            onSaveSpeakerMap={handleSpeakerMapSave}
+            onSaveChunk={handleChunkUpdate}
+          />
+        ) : null}
       </section>
     </>
   );
 }
 
-function ChunkEditor({
-  chunk,
-  previousChunk,
-  nextChunk,
-  speakerOptions,
-  onSave,
+function TabButton({
+  active,
+  label,
+  onClick,
 }: {
-  chunk: Chunk;
-  previousChunk: Chunk | null;
-  nextChunk: Chunk | null;
-  speakerOptions: string[];
-  onSave: (chunkId: number, payload: ChunkUpdate) => Promise<Chunk>;
+  active: boolean;
+  label: string;
+  onClick: () => void;
 }) {
-  const chunkTurns = chunk.turns ?? [];
-  const [correctedText, setCorrectedText] = useState(
-    chunk.corrected_text ?? chunk.baseline_text,
+  return (
+    <button
+      aria-selected={active}
+      className={active ? "active" : undefined}
+      onClick={onClick}
+      role="tab"
+      type="button"
+    >
+      {label}
+    </button>
   );
-  const [correctedSpeaker, setCorrectedSpeaker] = useState(
-    chunk.corrected_speaker ?? chunk.baseline_speaker,
+}
+
+function OriginalTranscriptTab({
+  segments,
+  speakerTurns,
+  mapSpeaker,
+}: {
+  segments: Segment[];
+  speakerTurns: SpeakerTurn[];
+  mapSpeaker: (speaker: string | null | undefined) => string;
+}) {
+  return (
+    <div className="tab-body">
+      <div className="transcript-heading">
+        <h2>Original Transcript</h2>
+        <span>
+          {segments.length} segments / {speakerTurns.length} speaker turns
+        </span>
+      </div>
+      {segments.length > 0 ? (
+        <ol className="transcript-list">
+          {segments.map((segment) => (
+            <li key={segment.id} className="transcript-row">
+              <div className="segment-time">
+                {formatTimestamp(segment.start_time)} -{" "}
+                {formatTimestamp(segment.end_time)}
+              </div>
+              <div className="transcript-line">
+                <span>{mapSpeaker(segment.baseline_speaker)}</span>
+                <p>{segment.baseline_text}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <div className="empty-state">No baseline transcript yet</div>
+      )}
+    </div>
   );
-  const [reviewStatus, setReviewStatus] = useState<ReviewStatus>(
-    normalizeReviewStatus(chunk.review_status),
+}
+
+function UpdatedTranscriptTab({
+  chunks,
+  mapSpeaker,
+}: {
+  chunks: Chunk[];
+  mapSpeaker: (speaker: string | null | undefined) => string;
+}) {
+  const rows = chunks.flatMap((chunk) => transcriptRowsForChunk(chunk, mapSpeaker));
+  return (
+    <div className="tab-body">
+      <div className="transcript-heading">
+        <h2>Updated Transcript</h2>
+        <span>{rows.length} sections</span>
+      </div>
+      {rows.length > 0 ? (
+        <ol className="transcript-list">
+          {rows.map((row) => (
+            <li key={row.id} className="transcript-row">
+              <div className="segment-time">
+                {formatTimestamp(row.startTime)} - {formatTimestamp(row.endTime)}
+              </div>
+              <div className="transcript-line">
+                <span>{row.speaker}</span>
+                <p>{row.text}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <div className="empty-state">No updated chunks yet</div>
+      )}
+    </div>
   );
-  const [notes, setNotes] = useState(chunk.notes ?? "");
-  const [turnEdits, setTurnEdits] = useState<EditableTurn[]>(() =>
-    toEditableTurns(chunkTurns),
-  );
+}
+
+function TranscriptUpdater({
+  chunks,
+  speakerLabels,
+  speakerMap,
+  savingSpeakerMap,
+  reviewedChunks,
+  mapSpeaker,
+  onSaveSpeakerMap,
+  onSaveChunk,
+}: {
+  chunks: Chunk[];
+  speakerLabels: string[];
+  speakerMap: Record<string, string>;
+  savingSpeakerMap: boolean;
+  reviewedChunks: number;
+  mapSpeaker: (speaker: string | null | undefined) => string;
+  onSaveSpeakerMap: (speakerLabelMap: Record<string, string>) => Promise<void>;
+  onSaveChunk: (chunkId: number, payload: ChunkUpdate) => Promise<Chunk>;
+}) {
+  const [activeChunkIndex, setActiveChunkIndex] = useState(0);
+  const [activeTurnIndex, setActiveTurnIndex] = useState(0);
+  const [draftText, setDraftText] = useState("");
+  const [draftSpeaker, setDraftSpeaker] = useState("Unknown");
+  const [draftStatus, setDraftStatus] = useState<ReviewStatus>("unreviewed");
+  const [draftNotes, setDraftNotes] = useState("");
+  const [chunkStatus, setChunkStatus] = useState<ReviewStatus>("unreviewed");
+  const [chunkNotes, setChunkNotes] = useState("");
+  const [selectionStart, setSelectionStart] = useState(0);
+  const [selectionEnd, setSelectionEnd] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [playbackRate, setPlaybackRate] = useState(1);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const hasTurnSplits = turnEdits.length > 0;
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const activeChunk = chunks[activeChunkIndex] ?? null;
+  const activeTurns = useMemo(
+    () => sortedTurns(activeChunk?.turns ?? []),
+    [activeChunk],
+  );
+  const hasTurnSplits = activeTurns.length > 0;
+  const activeTurn = hasTurnSplits ? activeTurns[activeTurnIndex] ?? null : null;
+  const sectionStart = activeTurn?.start_time ?? activeChunk?.start_time ?? 0;
+  const sectionEnd = activeTurn?.end_time ?? activeChunk?.end_time ?? 0;
+  const previousChunk = chunks[activeChunkIndex - 1] ?? null;
+  const nextChunk = chunks[activeChunkIndex + 1] ?? null;
 
   useEffect(() => {
-    setCorrectedText(chunk.corrected_text ?? chunk.baseline_text);
-    setCorrectedSpeaker(chunk.corrected_speaker ?? chunk.baseline_speaker);
-    setReviewStatus(normalizeReviewStatus(chunk.review_status));
-    setNotes(chunk.notes ?? "");
-    setTurnEdits(toEditableTurns(chunkTurns));
-    setSaveMessage(null);
-    setSaveError(null);
-  }, [chunk.id, chunk.updated_at]);
+    if (activeChunkIndex >= chunks.length) {
+      setActiveChunkIndex(Math.max(0, chunks.length - 1));
+      setActiveTurnIndex(0);
+    }
+  }, [activeChunkIndex, chunks.length]);
 
-  function updateTurnEdit(clientId: string, patch: Partial<EditableTurn>) {
-    setTurnEdits((current) =>
-      current.map((turn) =>
-        turn.clientId === clientId
-          ? {
-              ...turn,
-              ...patch,
-            }
-          : turn,
-      ),
-    );
-  }
+  useEffect(() => {
+    if (activeTurnIndex >= activeTurns.length) {
+      setActiveTurnIndex(0);
+    }
+  }, [activeTurnIndex, activeTurns.length]);
 
-  function handleSplitTurn(clientId: string) {
-    const turnIndex = turnEdits.findIndex((turn) => turn.clientId === clientId);
-    const turn = turnEdits[turnIndex];
-    if (!turn) {
+  useEffect(() => {
+    if (!activeChunk) {
       return;
     }
 
-    const text = turn.correctedText;
-    const start = turn.selectionStart;
-    const end = turn.selectionEnd;
-    const pieces =
-      start === end
-        ? [
-            trimPiece(text, 0, start),
-            trimPiece(text, start, text.length),
-          ]
-        : [
-            trimPiece(text, 0, start),
-            trimPiece(text, start, end),
-            trimPiece(text, end, text.length),
-          ];
-    const usablePieces = pieces.filter((piece) => piece.text.length > 0);
-
-    if (usablePieces.length < 2) {
-      setSaveMessage(null);
-      setSaveError("Select text or place the cursor inside the turn before splitting");
-      return;
+    if (activeTurn) {
+      setDraftText(activeTurn.corrected_text ?? activeTurn.baseline_text);
+      setDraftSpeaker(activeTurn.corrected_speaker ?? activeTurn.baseline_speaker);
+      setDraftStatus(normalizeReviewStatus(activeTurn.review_status));
+      setDraftNotes(activeTurn.notes ?? "");
+    } else {
+      setDraftText(activeChunk.corrected_text ?? activeChunk.baseline_text);
+      setDraftSpeaker(activeChunk.corrected_speaker ?? activeChunk.baseline_speaker);
+      setDraftStatus(normalizeReviewStatus(activeChunk.review_status));
+      setDraftNotes(activeChunk.notes ?? "");
     }
 
-    const replacementTurns = usablePieces.map((piece, index) =>
-      buildSplitTurn(turn, piece, index),
-    );
-    setSaveError(null);
+    setChunkStatus(normalizeReviewStatus(activeChunk.review_status));
+    setChunkNotes(activeChunk.notes ?? "");
+    setSelectionStart(0);
+    setSelectionEnd(0);
     setSaveMessage(null);
-    setTurnEdits((current) => [
-      ...current.slice(0, turnIndex),
-      ...replacementTurns,
-      ...current.slice(turnIndex + 1),
-    ]);
+    setSaveError(null);
+  }, [activeChunk?.id, activeChunk?.updated_at, activeTurn?.id, activeTurnIndex]);
+
+  useEffect(() => {
+    textareaRef.current?.focus();
+  }, [activeChunkIndex, activeTurnIndex]);
+
+  function goNextSection() {
+    if (hasTurnSplits && activeTurnIndex < activeTurns.length - 1) {
+      setActiveTurnIndex((current) => current + 1);
+      return;
+    }
+    if (activeChunkIndex < chunks.length - 1) {
+      setActiveChunkIndex((current) => current + 1);
+      setActiveTurnIndex(0);
+    }
   }
 
-  async function handleSave() {
-    setSaving(true);
-    setSaveMessage(null);
-    setSaveError(null);
-    try {
-      const payload: ChunkUpdate = {
-        review_status: reviewStatus,
-        notes,
-      };
-
-      if (hasTurnSplits) {
-        payload.replace_turns = true;
-        payload.turns = turnEdits.map((turn, index) => ({
-          id: turn.id,
-          start_time: turn.startTime,
-          end_time: turn.endTime,
-          sort_order: index + 1,
-          baseline_text: turn.baselineText,
-          baseline_speaker: turn.baselineSpeaker,
-          corrected_text: turn.correctedText,
-          corrected_speaker: turn.correctedSpeaker,
-          review_status: turn.reviewStatus,
-          notes: turn.notes,
-          manual_split: turn.manualSplit,
-          split_source_turn_id: turn.splitSourceTurnId,
-          split_source_text: turn.splitSourceText,
-          source_segment_id: turn.sourceSegmentId,
-          source_speaker_turn_id: turn.sourceSpeakerTurnId,
-        }));
-      } else {
-        payload.corrected_text = correctedText;
-        payload.corrected_speaker = correctedSpeaker;
-      }
-
-      const updated = await onSave(chunk.id, payload);
-      setCorrectedText(updated.corrected_text ?? updated.baseline_text);
-      setCorrectedSpeaker(updated.corrected_speaker ?? updated.baseline_speaker);
-      setReviewStatus(normalizeReviewStatus(updated.review_status));
-      setNotes(updated.notes ?? "");
-      setTurnEdits(toEditableTurns(updated.turns));
-      setSaveMessage("Saved");
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "Save failed");
-    } finally {
-      setSaving(false);
+  function goPreviousSection() {
+    if (hasTurnSplits && activeTurnIndex > 0) {
+      setActiveTurnIndex((current) => current - 1);
+      return;
+    }
+    if (activeChunkIndex > 0) {
+      const previous = chunks[activeChunkIndex - 1];
+      setActiveChunkIndex((current) => current - 1);
+      setActiveTurnIndex(Math.max(0, sortedTurns(previous.turns ?? []).length - 1));
     }
   }
 
@@ -644,295 +641,484 @@ function ChunkEditor({
     void audioRef.current.play();
   }
 
-  function handlePlaybackRate(nextRate: number) {
+  function restartSectionPlayback() {
+    if (!audioRef.current || !activeChunk) {
+      return;
+    }
+    audioRef.current.currentTime = Math.max(0, sectionStart - activeChunk.start_time);
+    void audioRef.current.play();
+  }
+
+  function togglePlayback() {
+    if (audioRef.current?.paused) {
+      void audioRef.current.play();
+    } else {
+      audioRef.current?.pause();
+    }
+  }
+
+  function setPlaybackRateAndAudio(nextRate: number) {
     setPlaybackRate(nextRate);
     if (audioRef.current) {
       audioRef.current.playbackRate = nextRate;
     }
   }
 
+  function changePlaybackRate(direction: -1 | 1) {
+    const currentIndex = PLAYBACK_RATES.indexOf(playbackRate);
+    const safeIndex = currentIndex === -1 ? PLAYBACK_RATES.indexOf(1) : currentIndex;
+    const nextIndex = Math.min(
+      PLAYBACK_RATES.length - 1,
+      Math.max(0, safeIndex + direction),
+    );
+    setPlaybackRateAndAudio(PLAYBACK_RATES[nextIndex]);
+  }
+
+  function cycleSpeaker() {
+    const currentIndex = SPEAKER_CYCLE.indexOf(draftSpeaker);
+    const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % SPEAKER_CYCLE.length;
+    setDraftSpeaker(SPEAKER_CYCLE[nextIndex]);
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.ctrlKey && event.key === "Enter") {
+    if (event.shiftKey && event.key === "Backspace") {
       event.preventDefault();
-      void handleSave();
+      restartSectionPlayback();
       return;
     }
-    if (event.altKey && event.key.toLowerCase() === "r") {
+    if (event.shiftKey && event.code === "Space") {
       event.preventDefault();
-      setReviewStatus("reviewed");
-      setTurnEdits((current) =>
-        current.map((turn) => ({ ...turn, reviewStatus: "reviewed" })),
-      );
+      togglePlayback();
       return;
     }
-    if (event.altKey && event.key.toLowerCase() === "p") {
+    if (event.shiftKey && event.key === "Enter") {
       event.preventDefault();
-      if (audioRef.current?.paused) {
-        void audioRef.current.play();
-      } else {
-        audioRef.current?.pause();
-      }
+      void saveCurrentSection({ markReviewed: true, advance: true });
+      return;
+    }
+    if (event.shiftKey && event.key === "ArrowLeft") {
+      event.preventDefault();
+      changePlaybackRate(-1);
+      return;
+    }
+    if (event.shiftKey && event.key === "ArrowRight") {
+      event.preventDefault();
+      changePlaybackRate(1);
+      return;
+    }
+    if (event.key === "Tab" && event.shiftKey) {
+      event.preventDefault();
+      cycleSpeaker();
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      goNextSection();
     }
   }
 
-  const hasTurnCorrection = turnEdits.some(
-    (turn) =>
-      (turn.correctedText && turn.correctedText !== turn.baselineText) ||
-      (turn.correctedSpeaker && turn.correctedSpeaker !== turn.baselineSpeaker),
+  async function saveCurrentSection({
+    markReviewed = false,
+    advance = false,
+  }: {
+    markReviewed?: boolean;
+    advance?: boolean;
+  } = {}) {
+    if (!activeChunk) {
+      return;
+    }
+
+    setSaving(true);
+    setSaveMessage(null);
+    setSaveError(null);
+    try {
+      const sectionStatus = markReviewed ? "reviewed" : draftStatus;
+      const lastTurnInChunk = !hasTurnSplits || activeTurnIndex === activeTurns.length - 1;
+      const shouldReviewChunk = markReviewed && lastTurnInChunk;
+      const nextChunkStatus = shouldReviewChunk ? "reviewed" : chunkStatus;
+      const payload = buildChunkUpdatePayload({
+        chunk: activeChunk,
+        activeTurn,
+        activeTurns,
+        draftText,
+        draftSpeaker,
+        draftStatus: sectionStatus,
+        draftNotes,
+        chunkStatus: nextChunkStatus,
+        chunkNotes,
+      });
+      const updated = await onSaveChunk(activeChunk.id, payload);
+      setChunkStatus(normalizeReviewStatus(updated.review_status));
+      setSaveMessage("Saved");
+      if (advance) {
+        goNextSection();
+      }
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Save failed");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function handleSplitCurrentTurn() {
+    if (!activeTurn || !activeChunk) {
+      return;
+    }
+
+    const pieces =
+      selectionStart === selectionEnd
+        ? [
+            trimPiece(draftText, 0, selectionStart),
+            trimPiece(draftText, selectionStart, draftText.length),
+          ]
+        : [
+            trimPiece(draftText, 0, selectionStart),
+            trimPiece(draftText, selectionStart, selectionEnd),
+            trimPiece(draftText, selectionEnd, draftText.length),
+          ];
+    const usablePieces = pieces.filter((piece) => piece.text.length > 0);
+    if (usablePieces.length < 2) {
+      setSaveMessage(null);
+      setSaveError("Select text or place the cursor inside the turn before splitting");
+      return;
+    }
+
+    const replacementTurns = activeTurns.flatMap((turn) => {
+      if (turn.id !== activeTurn.id) {
+        return [toEditableTurn(turn)];
+      }
+      return usablePieces.map((piece, index) =>
+        buildSplitTurn(toEditableTurn(turn), piece, index, draftSpeaker),
+      );
+    });
+
+    void saveReplacementTurns(activeChunk, replacementTurns);
+  }
+
+  async function saveReplacementTurns(chunk: Chunk, replacementTurns: EditableTurn[]) {
+    setSaving(true);
+    setSaveError(null);
+    setSaveMessage(null);
+    try {
+      const updated = await onSaveChunk(chunk.id, {
+        replace_turns: true,
+        review_status: chunkStatus,
+        notes: chunkNotes,
+        turns: replacementTurns.map(turnToPayload),
+      });
+      const updatedTurns = sortedTurns(updated.turns ?? []);
+      const nextIndex = Math.min(activeTurnIndex, Math.max(0, updatedTurns.length - 1));
+      setActiveTurnIndex(nextIndex);
+      setSaveMessage("Saved");
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Split failed");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!activeChunk) {
+    return (
+      <div className="tab-body">
+        <SpeakerMapEditor
+          labels={speakerLabels}
+          speakerMap={speakerMap}
+          saving={savingSpeakerMap}
+          onSave={onSaveSpeakerMap}
+        />
+        <div className="empty-state">No review chunks yet</div>
+      </div>
+    );
+  }
+
+  const activeSpeaker = mapSpeaker(draftSpeaker);
+  const sectionCount = chunks.reduce(
+    (count, chunk) => count + Math.max(1, chunk.turns?.length ?? 0),
+    0,
   );
-  const hasCorrection = Boolean(
-    hasTurnCorrection ||
-    (chunk.corrected_text && chunk.corrected_text !== chunk.baseline_text) ||
-      (chunk.corrected_speaker &&
-        chunk.corrected_speaker !== chunk.baseline_speaker),
-  );
+  const sectionNumber = sectionOrdinal(chunks, activeChunkIndex, activeTurnIndex);
+  const canSplit = Boolean(activeTurn);
 
   return (
-    <div className="chunk-editor" onKeyDown={handleKeyDown}>
-      <div className="chunk-meta">
-        <span>{chunk.corrected_speaker ?? chunk.baseline_speaker}</span>
-        <span>{chunk.review_status}</span>
-        <span>{formatDuration(chunk.end_time - chunk.start_time)}</span>
-      </div>
-      {chunk.audio_chunk_path ? (
-        <div className="chunk-audio-block">
-          <audio
-            ref={audioRef}
-            className="chunk-audio"
-            controls
-            preload="none"
-            src={getChunkAudioUrl(chunk.id)}
-            onLoadedMetadata={(event) => {
-              event.currentTarget.playbackRate = playbackRate;
-            }}
-          />
-          <div className="audio-tools" aria-label="Audio controls">
+    <div className="tab-body">
+      <SpeakerMapEditor
+        labels={speakerLabels}
+        speakerMap={speakerMap}
+        saving={savingSpeakerMap}
+        onSave={onSaveSpeakerMap}
+      />
+
+      <div className="updater-shell" onKeyDown={handleKeyDown}>
+        <aside className="updater-rail">
+          <div className="updater-stat">
+            <span>Reviewed</span>
+            <strong>
+              {reviewedChunks}/{chunks.length}
+            </strong>
+          </div>
+          <div className="updater-stat">
+            <span>Section</span>
+            <strong>
+              {sectionNumber}/{sectionCount}
+            </strong>
+          </div>
+          <div className="updater-stat">
+            <span>Speed</span>
+            <strong>{playbackRate}x</strong>
+          </div>
+          <ol className="chunk-index-list">
+            {chunks.map((chunk, index) => (
+              <li key={chunk.id}>
+                <button
+                  className={index === activeChunkIndex ? "active" : undefined}
+                  type="button"
+                  onClick={() => {
+                    setActiveChunkIndex(index);
+                    setActiveTurnIndex(0);
+                  }}
+                >
+                  <span>{index + 1}</span>
+                  <StatusDot status={chunk.review_status} />
+                </button>
+              </li>
+            ))}
+          </ol>
+        </aside>
+
+        <div className="updater-main">
+          <div className="updater-toolbar">
             <button
-              className="button secondary icon-button small-icon-button"
+              className="button secondary icon-button"
+              type="button"
+              onClick={goPreviousSection}
+              disabled={activeChunkIndex === 0 && activeTurnIndex === 0}
+              title="Previous section"
+            >
+              <StepBack size={16} aria-hidden="true" />
+            </button>
+            <button
+              className="button secondary icon-button"
+              type="button"
+              onClick={goNextSection}
+              disabled={
+                activeChunkIndex === chunks.length - 1 &&
+                (!hasTurnSplits || activeTurnIndex === activeTurns.length - 1)
+              }
+              title="Next section"
+            >
+              <StepForward size={16} aria-hidden="true" />
+            </button>
+            <button
+              className="button secondary icon-button"
               type="button"
               onClick={handleReplay}
               title="Replay chunk"
             >
-              <RotateCcw size={14} aria-hidden="true" />
+              <RotateCcw size={16} aria-hidden="true" />
             </button>
-            {[0.75, 1, 1.25].map((rate) => (
-              <button
-                className={
-                  playbackRate === rate
-                    ? "button small-button"
-                    : "button secondary small-button"
-                }
-                key={rate}
-                type="button"
-                onClick={() => handlePlaybackRate(rate)}
-                title={`Set playback speed to ${rate}x`}
-              >
-                {rate}x
-              </button>
-            ))}
-          </div>
-        </div>
-      ) : null}
-      {previousChunk || nextChunk ? (
-        <div className="chunk-context">
-          {previousChunk ? (
-            <ContextSnippet label="Previous" chunk={previousChunk} />
-          ) : null}
-          {nextChunk ? <ContextSnippet label="Next" chunk={nextChunk} /> : null}
-        </div>
-      ) : null}
-      {hasTurnSplits ? (
-        <div className="chunk-turn-list">
-          {turnEdits.map((edit, index) => {
-            const hasSelection = edit.selectionStart !== edit.selectionEnd;
-            return (
-              <div className="chunk-turn-row" key={edit.clientId}>
-                <div className="chunk-turn-header">
-                  <span>
-                    {formatTimestamp(edit.startTime)} -{" "}
-                    {formatTimestamp(edit.endTime)}
-                  </span>
-                  <span>{edit.correctedSpeaker}</span>
-                </div>
-                <textarea
-                  className="chunk-textarea"
-                  value={edit.correctedText}
-                  onChange={(event) =>
-                    updateTurnEdit(edit.clientId, {
-                      correctedText: event.target.value,
-                      selectionStart: event.currentTarget.selectionStart,
-                      selectionEnd: event.currentTarget.selectionEnd,
-                    })
-                  }
-                  onSelect={(event) =>
-                    updateTurnEdit(edit.clientId, {
-                      selectionStart: event.currentTarget.selectionStart,
-                      selectionEnd: event.currentTarget.selectionEnd,
-                    })
-                  }
-                  rows={3}
-                  aria-label="Corrected speaker turn transcript"
-                />
-                <div className="turn-actions">
-                  <button
-                    className="button secondary small-button"
-                    type="button"
-                    onClick={() => handleSplitTurn(edit.clientId)}
-                    title={
-                      hasSelection
-                        ? "Extract selected text into its own speaker split"
-                        : "Split this speaker turn at the cursor"
-                    }
-                  >
-                    <Scissors size={14} aria-hidden="true" />
-                    {hasSelection ? "Split Selection" : "Split At Cursor"}
-                  </button>
-                  <span>{index + 1}</span>
-                </div>
-                <div className="chunk-controls">
-                  <label className="chunk-field">
-                    <span>Speaker</span>
-                    <select
-                      className="input"
-                      value={edit.correctedSpeaker}
-                      onChange={(event) =>
-                        updateTurnEdit(edit.clientId, {
-                          correctedSpeaker: event.target.value,
-                        })
-                      }
-                    >
-                      {speakerOptions.map((speaker) => (
-                        <option key={speaker} value={speaker}>
-                          {speaker}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="chunk-field">
-                    <span>Status</span>
-                    <select
-                      className="input"
-                      value={edit.reviewStatus}
-                      onChange={(event) =>
-                        updateTurnEdit(edit.clientId, {
-                          reviewStatus: event.target.value as ReviewStatus,
-                        })
-                      }
-                    >
-                      {REVIEW_STATUSES.map((status) => (
-                        <option key={status.value} value={status.value}>
-                          {status.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                <label className="chunk-field">
-                  <span>Turn Notes</span>
-                  <textarea
-                    className="chunk-notes"
-                    value={edit.notes}
-                    onChange={(event) =>
-                      updateTurnEdit(edit.clientId, {
-                        notes: event.target.value,
-                      })
-                    }
-                    rows={2}
-                  />
-                </label>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <>
-          <textarea
-            className="chunk-textarea"
-            value={correctedText}
-            onChange={(event) => setCorrectedText(event.target.value)}
-            rows={4}
-            aria-label="Corrected chunk transcript"
-          />
-          <div className="chunk-controls">
-            <label className="chunk-field">
-              <span>Speaker</span>
-              <select
-                className="input"
-                value={correctedSpeaker}
-                onChange={(event) => setCorrectedSpeaker(event.target.value)}
-              >
-                {speakerOptions.map((speaker) => (
-                  <option key={speaker} value={speaker}>
-                    {speaker}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="chunk-field">
-              <span>Status</span>
-              <select
-                className="input"
-                value={reviewStatus}
-                onChange={(event) =>
-                  setReviewStatus(event.target.value as ReviewStatus)
-                }
-              >
-                {REVIEW_STATUSES.map((status) => (
-                  <option key={status.value} value={status.value}>
-                    {status.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-        </>
-      )}
-      {hasTurnSplits ? (
-        <div className="chunk-controls single">
-          <label className="chunk-field">
-            <span>Chunk Status</span>
-            <select
-              className="input"
-              value={reviewStatus}
-              onChange={(event) =>
-                setReviewStatus(event.target.value as ReviewStatus)
-              }
+            <button
+              className="button secondary"
+              type="button"
+              onClick={() => changePlaybackRate(-1)}
+              title="Decrease speed"
             >
-              {REVIEW_STATUSES.map((status) => (
-                <option key={status.value} value={status.value}>
-                  {status.label}
-                </option>
-              ))}
-            </select>
-          </label>
+              {PLAYBACK_RATES[Math.max(0, PLAYBACK_RATES.indexOf(playbackRate) - 1)]}x
+            </button>
+            <button
+              className="button secondary"
+              type="button"
+              onClick={() => changePlaybackRate(1)}
+              title="Increase speed"
+            >
+              {PLAYBACK_RATES[
+                Math.min(
+                  PLAYBACK_RATES.length - 1,
+                  PLAYBACK_RATES.indexOf(playbackRate) + 1,
+                )
+              ]}
+              x
+            </button>
+          </div>
+
+          <div className="updater-card">
+            <div className="chunk-meta">
+              <span>
+                {formatTimestamp(sectionStart)} - {formatTimestamp(sectionEnd)}
+              </span>
+              <span>{activeSpeaker}</span>
+              <span>{draftStatus}</span>
+              {hasTurnSplits ? (
+                <span>
+                  {activeTurnIndex + 1}/{activeTurns.length}
+                </span>
+              ) : null}
+            </div>
+
+            {activeChunk.audio_chunk_path ? (
+              <div className="chunk-audio-block">
+                <audio
+                  ref={audioRef}
+                  className="chunk-audio"
+                  controls
+                  preload="none"
+                  src={getChunkAudioUrl(activeChunk.id)}
+                  onLoadedMetadata={(event) => {
+                    event.currentTarget.playbackRate = playbackRate;
+                  }}
+                />
+              </div>
+            ) : null}
+
+            <div className="chunk-context">
+              {previousChunk ? (
+                <ContextSnippet
+                  label="Previous"
+                  chunk={previousChunk}
+                  mapSpeaker={mapSpeaker}
+                />
+              ) : null}
+              {nextChunk ? (
+                <ContextSnippet
+                  label="Next"
+                  chunk={nextChunk}
+                  mapSpeaker={mapSpeaker}
+                />
+              ) : null}
+            </div>
+
+            <textarea
+              ref={textareaRef}
+              className="chunk-textarea updater-textarea"
+              value={draftText}
+              onChange={(event) => setDraftText(event.target.value)}
+              onSelect={(event) => {
+                setSelectionStart(event.currentTarget.selectionStart);
+                setSelectionEnd(event.currentTarget.selectionEnd);
+              }}
+              rows={7}
+              aria-label="Corrected transcript section"
+            />
+
+            <div className="chunk-controls updater-controls">
+              <label className="chunk-field">
+                <span>Speaker</span>
+                <select
+                  className="input"
+                  value={draftSpeaker}
+                  onChange={(event) => setDraftSpeaker(event.target.value)}
+                >
+                  {SPEAKER_CYCLE.map((speaker) => (
+                    <option key={speaker} value={speaker}>
+                      {speakerOptionLabel(speaker, speakerMap)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="chunk-field">
+                <span>Status</span>
+                <select
+                  className="input"
+                  value={draftStatus}
+                  onChange={(event) =>
+                    setDraftStatus(event.target.value as ReviewStatus)
+                  }
+                >
+                  {REVIEW_STATUSES.map((status) => (
+                    <option key={status.value} value={status.value}>
+                      {status.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="chunk-field">
+                <span>Chunk Status</span>
+                <select
+                  className="input"
+                  value={chunkStatus}
+                  onChange={(event) =>
+                    setChunkStatus(event.target.value as ReviewStatus)
+                  }
+                >
+                  {REVIEW_STATUSES.map((status) => (
+                    <option key={status.value} value={status.value}>
+                      {status.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <label className="chunk-field">
+              <span>Notes</span>
+              <textarea
+                className="chunk-notes"
+                value={draftNotes}
+                onChange={(event) => setDraftNotes(event.target.value)}
+                rows={2}
+              />
+            </label>
+            <label className="chunk-field">
+              <span>Chunk Notes</span>
+              <textarea
+                className="chunk-notes"
+                value={chunkNotes}
+                onChange={(event) => setChunkNotes(event.target.value)}
+                rows={2}
+              />
+            </label>
+
+            <details className="baseline-details">
+              <summary>Baseline</summary>
+              <p>{activeTurn?.baseline_text ?? activeChunk.baseline_text}</p>
+            </details>
+
+            <div className="chunk-save-row">
+              <button
+                className="button"
+                type="button"
+                onClick={() => void saveCurrentSection()}
+                disabled={saving}
+              >
+                {saving ? "Saving" : "Save"}
+              </button>
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() =>
+                  void saveCurrentSection({ markReviewed: true, advance: true })
+                }
+                disabled={saving}
+                title="Mark reviewed and advance"
+              >
+                <Check size={16} aria-hidden="true" />
+                Reviewed
+              </button>
+              <button
+                className="button secondary"
+                type="button"
+                onClick={goNextSection}
+                title="Skip to next section"
+              >
+                <SkipForward size={16} aria-hidden="true" />
+                Skip
+              </button>
+              {canSplit ? (
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={handleSplitCurrentTurn}
+                  disabled={saving}
+                  title="Split current turn"
+                >
+                  <Scissors size={16} aria-hidden="true" />
+                  Split
+                </button>
+              ) : null}
+              {saveMessage ? <span className="save-message">{saveMessage}</span> : null}
+              {saveError ? <span className="save-error">{saveError}</span> : null}
+            </div>
+          </div>
         </div>
-      ) : null}
-      <label className="chunk-field">
-        <span>Chunk Notes</span>
-        <textarea
-          className="chunk-notes"
-          value={notes}
-          onChange={(event) => setNotes(event.target.value)}
-          rows={2}
-        />
-      </label>
-      {hasCorrection ? (
-        <details className="baseline-details">
-          <summary>Baseline</summary>
-          <p>{chunk.baseline_text}</p>
-        </details>
-      ) : null}
-      <div className="chunk-save-row">
-        <button
-          className="button secondary"
-          type="button"
-          onClick={handleSave}
-          disabled={saving}
-        >
-          {saving ? "Saving" : "Save"}
-        </button>
-        {saveMessage ? <span className="save-message">{saveMessage}</span> : null}
-        {saveError ? <span className="save-error">{saveError}</span> : null}
       </div>
     </div>
   );
@@ -970,82 +1156,146 @@ function SpeakerMapEditor({
   }
 
   return (
-    <section className="panel speaker-map-panel">
-      <div className="transcript-heading">
+    <div className="speaker-map-inline">
+      <div className="speaker-map-header">
         <h2>Speaker Map</h2>
-        <span>{labels.length} detected labels</span>
+        <span>{labels.length} labels</span>
       </div>
-      {labels.length > 0 ? (
-        <div className="speaker-map-list">
-          {labels.map((label) => (
-            <label className="speaker-map-row" key={label}>
-              <span>{label}</span>
-              <select
-                className="input"
-                value={draftMap[label] || label}
-                onChange={(event) => updateLabel(label, event.target.value)}
-              >
-                {[...CANONICAL_SPEAKERS, label]
-                  .filter((value, index, options) => options.indexOf(value) === index)
-                  .map((speaker) => (
-                    <option key={speaker} value={speaker}>
-                      {speaker}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          ))}
-          <div className="chunk-save-row">
-            <button
-              className="button secondary"
-              type="button"
-              onClick={handleSave}
-              disabled={saving}
+      <div className="speaker-map-list compact">
+        {labels.map((label) => (
+          <label className="speaker-map-row" key={label}>
+            <span>{label}</span>
+            <select
+              className="input"
+              value={draftMap[label] || label}
+              onChange={(event) => updateLabel(label, event.target.value)}
             >
-              {saving ? "Saving" : "Save Speaker Map"}
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="empty-state compact-empty">No diarization labels yet</div>
-      )}
-    </section>
+              {[...SPEAKER_MAP_TARGETS, label]
+                .filter((value, index, options) => options.indexOf(value) === index)
+                .map((speaker) => (
+                  <option key={speaker} value={speaker}>
+                    {speaker}
+                  </option>
+                ))}
+            </select>
+          </label>
+        ))}
+        <button
+          className="button secondary"
+          type="button"
+          onClick={handleSave}
+          disabled={saving}
+        >
+          {saving ? "Saving" : "Save Map"}
+        </button>
+      </div>
+    </div>
   );
 }
 
-function toEditableTurns(turns: ChunkTurn[]): EditableTurn[] {
-  return [...turns]
-    .sort((a, b) => a.sort_order - b.sort_order)
-    .map((turn) => ({
-      clientId: `turn-${turn.id}`,
-      id: turn.id,
-      startTime: turn.start_time,
-      endTime: turn.end_time,
-      sortOrder: turn.sort_order,
-      baselineText: turn.baseline_text,
-      baselineSpeaker: turn.baseline_speaker,
-      correctedText: turn.corrected_text ?? turn.baseline_text,
-      correctedSpeaker: turn.corrected_speaker ?? turn.baseline_speaker,
-      reviewStatus: normalizeReviewStatus(turn.review_status),
-      notes: turn.notes ?? "",
-      manualSplit: turn.manual_split,
-      splitSourceTurnId: turn.split_source_turn_id,
-      splitSourceText: turn.split_source_text,
-      sourceSegmentId: turn.source_segment_id,
-      sourceSpeakerTurnId: turn.source_speaker_turn_id,
-      selectionStart: 0,
-      selectionEnd: 0,
-    }));
+function buildChunkUpdatePayload({
+  chunk,
+  activeTurn,
+  activeTurns,
+  draftText,
+  draftSpeaker,
+  draftStatus,
+  draftNotes,
+  chunkStatus,
+  chunkNotes,
+}: {
+  chunk: Chunk;
+  activeTurn: ChunkTurn | null;
+  activeTurns: ChunkTurn[];
+  draftText: string;
+  draftSpeaker: string;
+  draftStatus: ReviewStatus;
+  draftNotes: string;
+  chunkStatus: ReviewStatus;
+  chunkNotes: string;
+}): ChunkUpdate {
+  if (!activeTurn) {
+    return {
+      corrected_text: draftText,
+      corrected_speaker: draftSpeaker,
+      review_status: draftStatus,
+      notes: draftNotes,
+    };
+  }
+
+  return {
+    replace_turns: true,
+    review_status: chunkStatus,
+    notes: chunkNotes,
+    turns: activeTurns.map((turn, index) =>
+      turn.id === activeTurn.id
+        ? {
+            ...turnToPayload(toEditableTurn(turn)),
+            sort_order: index + 1,
+            corrected_text: draftText,
+            corrected_speaker: draftSpeaker,
+            review_status: draftStatus,
+            notes: draftNotes,
+          }
+        : {
+            ...turnToPayload(toEditableTurn(turn)),
+            sort_order: index + 1,
+          },
+    ),
+  };
+}
+
+function toEditableTurn(turn: ChunkTurn): EditableTurn {
+  return {
+    id: turn.id,
+    startTime: turn.start_time,
+    endTime: turn.end_time,
+    sortOrder: turn.sort_order,
+    baselineText: turn.baseline_text,
+    baselineSpeaker: turn.baseline_speaker,
+    correctedText: turn.corrected_text,
+    correctedSpeaker: turn.corrected_speaker,
+    reviewStatus: normalizeReviewStatus(turn.review_status),
+    notes: turn.notes,
+    manualSplit: turn.manual_split,
+    splitSourceTurnId: turn.split_source_turn_id,
+    splitSourceText: turn.split_source_text,
+    sourceSegmentId: turn.source_segment_id,
+    sourceSpeakerTurnId: turn.source_speaker_turn_id,
+  };
+}
+
+function turnToPayload(turn: EditableTurn) {
+  return {
+    id: turn.id,
+    start_time: turn.startTime,
+    end_time: turn.endTime,
+    sort_order: turn.sortOrder,
+    baseline_text: turn.baselineText,
+    baseline_speaker: turn.baselineSpeaker,
+    corrected_text: turn.correctedText,
+    corrected_speaker: turn.correctedSpeaker,
+    review_status: turn.reviewStatus,
+    notes: turn.notes,
+    manual_split: turn.manualSplit,
+    split_source_turn_id: turn.splitSourceTurnId,
+    split_source_text: turn.splitSourceText,
+    source_segment_id: turn.sourceSegmentId,
+    source_speaker_turn_id: turn.sourceSpeakerTurnId,
+  };
 }
 
 function ContextSnippet({
   label,
   chunk,
+  mapSpeaker,
 }: {
   label: "Previous" | "Next";
   chunk: Chunk;
+  mapSpeaker: (speaker: string | null | undefined) => string;
 }) {
-  const text = chunk.corrected_text ?? chunk.baseline_text;
+  const rows = transcriptRowsForChunk(chunk, mapSpeaker);
+  const text = rows.map((row) => `${row.speaker}: ${row.text}`).join(" ");
   return (
     <div className="context-snippet">
       <span>
@@ -1055,6 +1305,44 @@ function ContextSnippet({
       <p>{truncateText(text, 180)}</p>
     </div>
   );
+}
+
+function StatusDot({ status }: { status: string }) {
+  return <span className={`status-dot ${status}`} aria-hidden="true" />;
+}
+
+type TranscriptRow = {
+  id: string;
+  startTime: number;
+  endTime: number;
+  speaker: string;
+  text: string;
+};
+
+function transcriptRowsForChunk(
+  chunk: Chunk,
+  mapSpeaker: (speaker: string | null | undefined) => string,
+): TranscriptRow[] {
+  const turns = sortedTurns(chunk.turns ?? []);
+  if (turns.length > 0) {
+    return turns.map((turn) => ({
+      id: `turn-${turn.id}`,
+      startTime: turn.start_time,
+      endTime: turn.end_time,
+      speaker: mapSpeaker(turn.corrected_speaker ?? turn.baseline_speaker),
+      text: turn.corrected_text ?? turn.baseline_text,
+    }));
+  }
+
+  return [
+    {
+      id: `chunk-${chunk.id}`,
+      startTime: chunk.start_time,
+      endTime: chunk.end_time,
+      speaker: mapSpeaker(chunk.corrected_speaker ?? chunk.baseline_speaker),
+      text: chunk.corrected_text ?? chunk.baseline_text,
+    },
+  ];
 }
 
 type TextPiece = {
@@ -1083,26 +1371,24 @@ function buildSplitTurn(
   sourceTurn: EditableTurn,
   piece: TextPiece,
   index: number,
+  speaker: string,
 ): EditableTurn {
   return {
-    clientId: `manual-${sourceTurn.clientId}-${Date.now()}-${index}`,
     id: null,
     startTime: timeAtTextOffset(sourceTurn, piece.startOffset, piece.sourceLength),
     endTime: timeAtTextOffset(sourceTurn, piece.endOffset, piece.sourceLength),
     sortOrder: sourceTurn.sortOrder + index + 1,
     baselineText: piece.text,
-    baselineSpeaker: sourceTurn.correctedSpeaker,
+    baselineSpeaker: speaker,
     correctedText: piece.text,
-    correctedSpeaker: sourceTurn.correctedSpeaker,
+    correctedSpeaker: speaker,
     reviewStatus: sourceTurn.reviewStatus,
-    notes: index === 0 ? sourceTurn.notes : "",
+    notes: index === 0 ? sourceTurn.notes : null,
     manualSplit: true,
     splitSourceTurnId: sourceTurn.id,
     splitSourceText: sourceTurn.splitSourceText ?? sourceTurn.baselineText,
     sourceSegmentId: sourceTurn.sourceSegmentId,
     sourceSpeakerTurnId: sourceTurn.sourceSpeakerTurnId,
-    selectionStart: 0,
-    selectionEnd: 0,
   };
 }
 
@@ -1174,48 +1460,19 @@ function truncateText(value: string, maxLength: number) {
   return `${value.slice(0, maxLength).trimEnd()}...`;
 }
 
-function buildSpeakerOptions(
-  chunks: Chunk[],
-  segments: Segment[],
-  speakerMap: Record<string, string> | null,
-) {
-  const speakers = new Set(CANONICAL_SPEAKERS);
-  for (const speaker of Object.values(speakerMap ?? {})) {
-    if (speaker) {
-      speakers.add(speaker);
-    }
-  }
-  for (const segment of segments) {
-    if (segment.baseline_speaker) {
-      speakers.add(segment.baseline_speaker);
-    }
-  }
-  for (const chunk of chunks) {
-    if (chunk.baseline_speaker) {
-      speakers.add(chunk.baseline_speaker);
-    }
-    if (chunk.corrected_speaker) {
-      speakers.add(chunk.corrected_speaker);
-    }
-    for (const turn of chunk.turns ?? []) {
-      if (turn.baseline_speaker) {
-        speakers.add(turn.baseline_speaker);
-      }
-      if (turn.corrected_speaker) {
-        speakers.add(turn.corrected_speaker);
-      }
-    }
-  }
-  return [
-    ...CANONICAL_SPEAKERS,
-    ...[...speakers]
-      .filter((speaker) => !CANONICAL_SPEAKERS.includes(speaker))
-      .sort((a, b) => a.localeCompare(b)),
-  ];
+function sortedTurns(turns: ChunkTurn[]) {
+  return [...turns].sort((a, b) => a.sort_order - b.sort_order);
 }
 
-function buildMachineSpeakerLabels(chunks: Chunk[], segments: Segment[]) {
-  const labels = new Set<string>();
+function buildSpeakerMapLabels(
+  chunks: Chunk[],
+  segments: Segment[],
+  speakerTurns: SpeakerTurn[],
+) {
+  const labels = new Set(["SPEAKER_00", "SPEAKER_01"]);
+  for (const speakerTurn of speakerTurns) {
+    addMachineSpeakerLabel(labels, speakerTurn.speaker_label);
+  }
   for (const segment of segments) {
     addMachineSpeakerLabel(labels, segment.baseline_speaker);
   }
@@ -1231,12 +1488,42 @@ function buildMachineSpeakerLabels(chunks: Chunk[], segments: Segment[]) {
 }
 
 function addMachineSpeakerLabel(labels: Set<string>, value: string | null) {
-  if (!value || CANONICAL_SPEAKERS.includes(value)) {
+  if (!value) {
     return;
   }
   if (value.toUpperCase().startsWith("SPEAKER_")) {
     labels.add(value);
   }
+}
+
+function resolveSpeakerLabel(
+  speaker: string | null | undefined,
+  speakerMap: Record<string, string>,
+) {
+  if (!speaker) {
+    return "Unknown";
+  }
+  return speakerMap[speaker] || speaker;
+}
+
+function speakerOptionLabel(speaker: string, speakerMap: Record<string, string>) {
+  const mapped = resolveSpeakerLabel(speaker, speakerMap);
+  return mapped === speaker ? speaker : `${mapped} (${speaker})`;
+}
+
+function sectionOrdinal(
+  chunks: Chunk[],
+  activeChunkIndex: number,
+  activeTurnIndex: number,
+) {
+  let count = 0;
+  for (let index = 0; index < chunks.length; index += 1) {
+    if (index === activeChunkIndex) {
+      return count + Math.min(activeTurnIndex, Math.max(0, chunks[index].turns.length - 1)) + 1;
+    }
+    count += Math.max(1, chunks[index].turns.length);
+  }
+  return 0;
 }
 
 function jobMessage(job: Job) {

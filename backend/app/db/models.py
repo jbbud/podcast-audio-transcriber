@@ -266,3 +266,28 @@ class Evaluation(TimestampMixin, Base):
     num_words: Mapped[int | None] = mapped_column(Integer, nullable=True)
     num_chunks: Mapped[int | None] = mapped_column(Integer, nullable=True)
     details_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class TrainingRun(TimestampMixin, Base):
+    __tablename__ = "training_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_type: Mapped[str] = mapped_column(
+        String(64),
+        default="whisper_finetune",
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(String(32), default="planned", nullable=False)
+    base_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    base_model_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    dataset_export_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    reviewed_chunks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reviewed_duration_seconds: Mapped[float] = mapped_column(
+        Float,
+        default=0.0,
+        nullable=False,
+    )
+    output_model_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    config_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    metrics_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -229,3 +229,34 @@ export type DatasetExport = {
   preview: ExportPreviewRecord[];
   manifest_path: string;
 };
+
+export type TrainingRequirement = {
+  key: string;
+  label: string;
+  actual: number | string;
+  required: number | string;
+  met: boolean;
+  unit: string | null;
+};
+
+export type TrainingSplitCount = {
+  split: "train" | "validation" | "test";
+  reviewed_chunks: number;
+  reviewed_duration_seconds: number;
+  training_ready_chunks: number;
+  training_ready_duration_seconds: number;
+};
+
+export type TrainingReadiness = {
+  ready: boolean;
+  status: "ready" | "not_ready";
+  reviewed_chunks: number;
+  reviewed_duration_seconds: number;
+  training_ready_chunks: number;
+  training_ready_duration_seconds: number;
+  split_counts: TrainingSplitCount[];
+  requirements: TrainingRequirement[];
+  blocking_reasons: string[];
+  planned_run_type: string;
+  planned_base_model: string;
+};

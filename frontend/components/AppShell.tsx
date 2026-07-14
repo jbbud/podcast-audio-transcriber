@@ -5,7 +5,7 @@ export function AppShell({
   active = "episodes",
   children,
 }: {
-  active?: "episodes" | "exports" | "evaluations";
+  active?: "episodes" | "exports" | "training" | "evaluations";
   children: React.ReactNode;
 }) {
   return (
@@ -23,6 +23,12 @@ export function AppShell({
           </Link>
           <Link className={active === "exports" ? "active" : undefined} href="/exports">
             Exports
+          </Link>
+          <Link
+            className={active === "training" ? "active" : undefined}
+            href="/training"
+          >
+            Training
           </Link>
           <Link
             className={active === "evaluations" ? "active" : undefined}
