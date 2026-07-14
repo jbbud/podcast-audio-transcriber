@@ -8,7 +8,7 @@ from app.services.audio_tools import resolve_storage_path, to_storage_path
 class AudioServicesTest(unittest.TestCase):
     def test_infer_audio_extension_from_mime_type(self) -> None:
         extension = infer_audio_extension(
-            "https://anchor.fm/s/example/podcast/play/1/file",
+            "https://media.example.test/podcast/play/1/file",
             "audio/x-m4a",
         )
 
@@ -16,7 +16,7 @@ class AudioServicesTest(unittest.TestCase):
 
     def test_infer_audio_extension_from_encoded_url(self) -> None:
         extension = infer_audio_extension(
-            "https://anchor.fm/s/example/podcast/play/1/"
+            "https://media.example.test/podcast/play/1/"
             "https%3A%2F%2Fcdn.example.com%2Fepisode.mp3",
             None,
         )

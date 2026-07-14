@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import episodes, exports, ingest, jobs, training
+from app.api import episodes, exports, ingest, jobs, training, ui_config
 from app.config import get_settings
 from app.db.session import init_db
 
@@ -31,6 +31,7 @@ app.include_router(episodes.router, prefix=settings.api_prefix)
 app.include_router(exports.router, prefix=settings.api_prefix)
 app.include_router(jobs.router, prefix=settings.api_prefix)
 app.include_router(training.router, prefix=settings.api_prefix)
+app.include_router(ui_config.router, prefix=settings.api_prefix)
 
 
 @app.get("/health")

@@ -24,7 +24,7 @@ class DatasetExporterTest(unittest.TestCase):
                 enclosure_url="https://example.test/audio.mp3",
                 split="train",
                 status="chunked",
-                speaker_label_map={"SPEAKER_00": "Benjamin"},
+                speaker_label_map={"SPEAKER_00": "Host A"},
             )
             db.add(episode)
             db.flush()
@@ -87,8 +87,8 @@ class DatasetExporterTest(unittest.TestCase):
                 for line in train_path.read_text(encoding="utf-8").splitlines()
             ]
             self.assertEqual(len(records), 1)
-            self.assertEqual(records[0]["speaker"], "Benjamin")
-            self.assertEqual(records[0]["speaker_turns"][0]["speaker"], "Benjamin")
+            self.assertEqual(records[0]["speaker"], "Host A")
+            self.assertEqual(records[0]["speaker_turns"][0]["speaker"], "Host A")
             self.assertEqual(
                 records[0]["speaker_turns"][0]["baseline_text"],
                 "hello there",

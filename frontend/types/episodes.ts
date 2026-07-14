@@ -260,3 +260,7 @@ export type TrainingReadiness = {
   planned_run_type: string;
   planned_base_model: string;
 };
+
+export type UiConfig = {
+  speaker_map_targets: string[];
+};

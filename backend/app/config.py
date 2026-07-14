@@ -17,16 +17,9 @@ class Settings(BaseSettings):
 
     app_name: str = "Podcast Audio Transcriber"
     api_prefix: str = "/api"
-    rss_feed_url: str = "https://anchor.fm/s/1d3661a0/podcast/rss"
-    excluded_rss_guids: str = (
-        "95353d46-cca1-4495-9f3b-77dc837e3445,"
-        "c56d1396-a366-40c6-bc23-4f220f3a4e24,"
-        "a2dded14-da7f-46b5-9b91-0786b942b108,"
-        "7fa8186b-665b-4d3f-8c76-bed5c0545226,"
-        "9ddf639a-ed89-43f6-9151-a26db8b5face,"
-        "843575d8-ce6d-4ff3-bf92-01450ec72f1d,"
-        "7b4508d7-0b2f-48d6-b537-918ba94f8aa6"
-    )
+    rss_feed_url: str = ""
+    excluded_rss_guids: str = ""
+    speaker_map_targets: str = "Host A,Host B,Guest,Unknown"
     database_url: str = (
         "postgresql+psycopg://transcriber:transcriber@localhost:5432/"
         "podcast_transcriber"
@@ -89,6 +82,15 @@ class Settings(BaseSettings):
             for guid in self.excluded_rss_guids.split(",")
             if guid.strip()
         }
+
+    @property
+    def speaker_map_target_list(self) -> list[str]:
+        targets = [
+            target.strip()
+            for target in self.speaker_map_targets.split(",")
+            if target.strip()
+        ]
+        return targets or ["Host A", "Host B", "Guest", "Unknown"]
 
 
 @lru_cache

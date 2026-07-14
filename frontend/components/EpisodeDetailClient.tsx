@@ -29,6 +29,7 @@ import {
   getChunkAudioUrl,
   getEpisode,
   getJob,
+  getUiConfig,
   listEpisodeChunks,
   listEpisodeSegments,
   listEpisodeSpeakerTurns,
@@ -56,7 +57,7 @@ const REVIEW_STATUSES: { value: ReviewStatus; label: string }[] = [
 ];
 
 const SPEAKER_CYCLE = ["SPEAKER_00", "SPEAKER_01", "Unknown"];
-const SPEAKER_MAP_TARGETS = ["Benjamin", "Oren", "Guest", "Unknown"];
+const DEFAULT_SPEAKER_MAP_TARGETS = ["Host A", "Host B", "Guest", "Unknown"];
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 type EpisodeTab = "original" | "updated" | "updater";
@@ -84,6 +85,9 @@ export function EpisodeDetailClient({ episodeId }: { episodeId: number }) {
   const [segments, setSegments] = useState<Segment[]>([]);
   const [speakerTurns, setSpeakerTurns] = useState<SpeakerTurn[]>([]);
   const [chunks, setChunks] = useState<Chunk[]>([]);
+  const [speakerMapTargets, setSpeakerMapTargets] = useState(
+    DEFAULT_SPEAKER_MAP_TARGETS,
+  );
   const [chunksAvailable, setChunksAvailable] = useState(true);
   const [activeTab, setActiveTab] = useState<EpisodeTab>("updater");
   const [error, setError] = useState<string | null>(null);
@@ -114,10 +118,16 @@ export function EpisodeDetailClient({ episodeId }: { episodeId: number }) {
           listEpisodeSpeakerTurns(episodeId),
           listEpisodeChunks(episodeId),
         ]);
+      const uiConfigResult = await getUiConfig().catch(() => null);
 
       setSegments(segmentResult.status === "fulfilled" ? segmentResult.value : []);
       setSpeakerTurns(
         speakerTurnResult.status === "fulfilled" ? speakerTurnResult.value : [],
+      );
+      setSpeakerMapTargets(
+        uiConfigResult?.speaker_map_targets.length
+          ? uiConfigResult.speaker_map_targets
+          : DEFAULT_SPEAKER_MAP_TARGETS,
       );
 
       if (chunkResult.status === "fulfilled") {
@@ -412,6 +422,7 @@ export function EpisodeDetailClient({ episodeId }: { episodeId: number }) {
             chunks={chunks}
             speakerLabels={speakerLabels}
             speakerMap={speakerMap}
+            speakerMapTargets={speakerMapTargets}
             savingSpeakerMap={action === "speaker-map"}
             reviewedChunks={reviewedChunks}
             mapSpeaker={mapSpeaker}
@@ -524,6 +535,7 @@ function TranscriptUpdater({
   chunks,
   speakerLabels,
   speakerMap,
+  speakerMapTargets,
   savingSpeakerMap,
   reviewedChunks,
   mapSpeaker,
@@ -533,6 +545,7 @@ function TranscriptUpdater({
   chunks: Chunk[];
   speakerLabels: string[];
   speakerMap: Record<string, string>;
+  speakerMapTargets: string[];
   savingSpeakerMap: boolean;
   reviewedChunks: number;
   mapSpeaker: (speaker: string | null | undefined) => string;
@@ -823,6 +836,7 @@ function TranscriptUpdater({
         <SpeakerMapEditor
           labels={speakerLabels}
           speakerMap={speakerMap}
+          speakerMapTargets={speakerMapTargets}
           saving={savingSpeakerMap}
           onSave={onSaveSpeakerMap}
         />
@@ -844,6 +858,7 @@ function TranscriptUpdater({
       <SpeakerMapEditor
         labels={speakerLabels}
         speakerMap={speakerMap}
+        speakerMapTargets={speakerMapTargets}
         saving={savingSpeakerMap}
         onSave={onSaveSpeakerMap}
       />
@@ -1127,19 +1142,26 @@ function TranscriptUpdater({
 function SpeakerMapEditor({
   labels,
   speakerMap,
+  speakerMapTargets,
   saving,
   onSave,
 }: {
   labels: string[];
   speakerMap: Record<string, string>;
+  speakerMapTargets: string[];
   saving: boolean;
   onSave: (speakerLabelMap: Record<string, string>) => Promise<void>;
 }) {
-  const [draftMap, setDraftMap] = useState<Record<string, string>>(speakerMap);
+  const defaultDraftMap = useMemo(
+    () => buildDefaultSpeakerMap(labels, speakerMap, speakerMapTargets),
+    [labels, speakerMap, speakerMapTargets],
+  );
+  const draftMapSignature = JSON.stringify(defaultDraftMap);
+  const [draftMap, setDraftMap] = useState<Record<string, string>>(defaultDraftMap);
 
   useEffect(() => {
-    setDraftMap(speakerMap);
-  }, [speakerMap]);
+    setDraftMap(defaultDraftMap);
+  }, [draftMapSignature]);
 
   function updateLabel(sourceLabel: string, speakerName: string) {
     setDraftMap((current) => ({
@@ -1150,7 +1172,7 @@ function SpeakerMapEditor({
 
   async function handleSave() {
     const nextMap = Object.fromEntries(
-      labels.map((label) => [label, draftMap[label] || label]),
+      labels.map((label) => [label, draftMap[label] || defaultDraftMap[label] || label]),
     );
     await onSave(nextMap);
   }
@@ -1167,10 +1189,11 @@ function SpeakerMapEditor({
             <span>{label}</span>
             <select
               className="input"
-              value={draftMap[label] || label}
+              value={draftMap[label] || defaultDraftMap[label] || label}
               onChange={(event) => updateLabel(label, event.target.value)}
             >
-              {[...SPEAKER_MAP_TARGETS, label]
+              {[draftMap[label], defaultDraftMap[label], ...speakerMapTargets, label]
+                .filter((value): value is string => Boolean(value))
                 .filter((value, index, options) => options.indexOf(value) === index)
                 .map((speaker) => (
                   <option key={speaker} value={speaker}>
@@ -1504,6 +1527,19 @@ function resolveSpeakerLabel(
     return "Unknown";
   }
   return speakerMap[speaker] || speaker;
+}
+
+function buildDefaultSpeakerMap(
+  labels: string[],
+  speakerMap: Record<string, string>,
+  speakerMapTargets: string[],
+) {
+  return Object.fromEntries(
+    labels.map((label, index) => [
+      label,
+      speakerMap[label] || speakerMapTargets[index] || label,
+    ]),
+  );
 }
 
 function speakerOptionLabel(speaker: string, speakerMap: Record<string, string>) {

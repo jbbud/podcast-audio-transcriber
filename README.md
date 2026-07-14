@@ -1,52 +1,58 @@
 # Podcast Audio Transcriber
 
-A full-stack MVP for building corrected podcast transcription datasets. The first milestone covers project scaffolding, RSS ingestion, episode storage, and the `/episodes` UI. The workflow is designed to grow into audio download, API transcription, chunk correction, dataset export, and evaluation.
+A local-first app for turning authorized podcast audio into reviewed transcription
+data. The current workflow covers:
+
+1. RSS ingestion
+2. Audio download and normalization
+3. Baseline transcription
+4. Optional diarization
+5. Chunk generation
+6. Transcript correction
+7. Dataset export
+8. Training readiness checks for future Whisper fine-tuning
+
+Private podcast feed URLs, excluded episode GUIDs, tokens, and speaker names should
+live only in your local `.env` file. They should not be committed to GitHub.
 
 ## Architecture
 
-- Frontend: Next.js + React in `frontend/`
+- Frontend: Next.js and React in `frontend/`
 - Backend: FastAPI in `backend/`
-- Database: PostgreSQL
-- Queue dependency: Redis/RQ optional, with FastAPI background jobs as the default local backend
-- Storage: local filesystem under `data/`
+- Database: PostgreSQL, run locally through Docker
+- Queue/cache: Redis, run locally through Docker
+- Storage: local files under `data/`
 - Audio tools: `ffmpeg` and `ffprobe`
-- Transcription: provider interface with local faster-whisper baseline
-- Diarization: optional pyannote provider for speaker pre-labeling
+- Transcription: provider interface with local faster-whisper and API-provider hooks
+- Diarization: optional pyannote provider
 
-## Current Milestone
+## What Docker Is Doing Here
 
-Implemented:
+Docker Desktop runs PostgreSQL and Redis in isolated local containers.
 
-- Configurable RSS feed URL
-- RSS parsing from enclosure URLs, not Spotify embeds
-- Episode upsert by RSS guid or enclosure URL
-- Configured RSS GUID exclusions for guest episodes not authorized for the dataset
-- Database models for episodes, jobs, transcripts, segments, chunks, speakers, and evaluations
-- RSS ingestion job tracking
-- Background job start/polling for long-running episode actions
-- `/api/episodes`, `/api/ingest/rss`, `/api/jobs/{id}` endpoints
-- `/episodes` frontend with ingest, refresh, status, and episode split controls
-- One-episode audio download from RSS enclosure URLs
-- ffprobe duration validation
-- Audio normalization to mono 16 kHz WAV
-- Episode detail controls for download and normalize
-- Local faster-whisper baseline transcription
-- OpenAI API transcription provider implementation behind the same provider interface
-- Timestamped segment persistence and baseline transcript display
-- Transcription provider interface shape for `ApiProvider` and `FasterWhisperProvider`
-- Optional pyannote diarization, RTTM export, speaker-turn storage, and segment speaker-label alignment
-- Diarization config defaults:
-  - `DIARIZATION_ENABLED=false`
-  - `DIARIZATION_PROVIDER=pyannote`
-  - `HF_TOKEN=`
-- Versioned dataset exports under `data/exports/{export_id}/`
+- PostgreSQL stores episodes, jobs, transcript segments, chunks, speaker turns, and
+  review metadata.
+- Redis is optional for local background jobs. The default setup uses FastAPI
+  background tasks, but Redis/RQ is already wired for longer-running workers.
+- Docker volumes keep database data between restarts.
+
+You do not need to install PostgreSQL or Redis directly on Windows if Docker is
+working.
 
 ## Prerequisites
 
+- Windows PowerShell
+- Docker Desktop
 - Python 3.11+
 - Node.js 20+
-- Docker Desktop, for PostgreSQL and Redis
-- `ffmpeg` and `ffprobe` available on your PATH
+- `ffmpeg` and `ffprobe` available on PATH
+
+Check Docker:
+
+```powershell
+docker info
+docker compose version
+```
 
 Check audio tools:
 
@@ -55,139 +61,56 @@ ffmpeg -version
 ffprobe -version
 ```
 
-If those commands fail, install ffmpeg or add its `bin` folder to your PATH.
-If the tools are installed but not on PATH, set:
+If `ffmpeg` or `ffprobe` is installed but not on PATH, set explicit paths in
+`.env`.
 
-```env
-FFMPEG_PATH=C:\path\to\ffmpeg.exe
-FFPROBE_PATH=C:\path\to\ffprobe.exe
-```
+## First-Time Setup
 
-## Setup
-
-Copy environment settings:
+From the repository root:
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-Start PostgreSQL and Redis:
-
-```powershell
-docker compose up -d
-```
-
-Install backend dependencies:
-
-```powershell
-cd backend
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-```
-
-Run the backend:
-
-```powershell
-uvicorn app.main:app --reload --port 8010
-```
-
-By default, long-running episode actions use FastAPI background tasks:
-
-```env
-JOB_QUEUE_BACKEND=background
-```
-
-To use Redis/RQ instead, keep Redis running through Docker, set:
-
-```env
-JOB_QUEUE_BACKEND=rq
-JOB_QUEUE_NAME=episode_jobs
-JOB_TIMEOUT_SECONDS=7200
-```
-
-Then start a worker in a second backend terminal:
-
-```powershell
-cd backend
-.\.venv\Scripts\Activate.ps1
-python -m app.worker
-```
-
-If Docker is not available and you only want to exercise the milestone UI/API locally, you can temporarily use SQLite:
-
-```powershell
-$env:DATABASE_URL="sqlite:///../data/dev.db"
-uvicorn app.main:app --reload --port 8010
-```
-
-Use PostgreSQL for the real workflow.
-
-Install frontend dependencies:
-
-```powershell
-cd frontend
-npm install
-```
-
-Run the frontend:
-
-```powershell
-npm run dev
-```
-
-Open:
-
-- Frontend: http://localhost:3000/episodes
-- Backend health: http://localhost:8010/health
-- API docs: http://localhost:8010/docs
-
-## Configuration
-
-The authorized feed is configured by default:
-
-```env
-RSS_FEED_URL=https://anchor.fm/s/1d3661a0/podcast/rss
-EXCLUDED_RSS_GUIDS=95353d46-cca1-4495-9f3b-77dc837e3445,c56d1396-a366-40c6-bc23-4f220f3a4e24,a2dded14-da7f-46b5-9b91-0786b942b108,7fa8186b-665b-4d3f-8c76-bed5c0545226,9ddf639a-ed89-43f6-9151-a26db8b5face,843575d8-ce6d-4ff3-bf92-01450ec72f1d,7b4508d7-0b2f-48d6-b537-918ba94f8aa6
-```
-
-The app can ingest other authorized podcast RSS feeds by entering a different URL in the `/episodes` screen or changing `RSS_FEED_URL`.
-Episodes listed in `EXCLUDED_RSS_GUIDS` are skipped during ingestion. This protects the project from reimporting guest episodes that are not authorized for the training dataset.
-
-## Milestone 2: Audio Download And Normalization
-
-Download one authorized episode:
-
-```powershell
-Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/60/download" -Method Post
-```
-
-Normalize it to mono 16 kHz WAV:
-
-```powershell
-Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/60/normalize" -Method Post
-```
-
-The same actions are available on each episode detail page:
+Then edit:
 
 ```text
-http://localhost:3000/episodes/{episode_id}
+<repo-root>\.env
 ```
 
-Outputs:
+Set the private project values there:
 
-- Raw audio: `data/raw_audio/{episode_id}.{ext}`
-- Normalized audio: `data/normalized_audio/{episode_id}.wav`
-- Episode fields updated: `local_audio_path`, `normalized_audio_path`, `duration_seconds`, `status`
-- Action endpoints return a `Job`; poll `/api/jobs/{job_id}` until `status` is `succeeded` or `failed`
+```env
+RSS_FEED_URL=https://your-authorized-podcast.example/rss
+EXCLUDED_RSS_GUIDS=guid-to-skip-1,guid-to-skip-2
+SPEAKER_MAP_TARGETS=Host A,Host B,Guest,Unknown
+```
 
-Transcription is intentionally behind a provider interface:
+Leave `EXCLUDED_RSS_GUIDS` blank if there are no episodes to skip. Do not put
+private values in `.env.example`; that file is tracked only as a safe template.
+Use `SPEAKER_MAP_TARGETS` for the host names you want to appear in the speaker
+map dropdown. Restart the backend after changing it.
+
+## Environment Reference
+
+Important local defaults:
+
+```env
+DATABASE_URL=postgresql+psycopg://transcriber:transcriber@localhost:5432/podcast_transcriber
+REDIS_URL=redis://localhost:6379/0
+FRONTEND_ORIGIN=http://localhost:3000
+NEXT_PUBLIC_API_BASE_URL=http://localhost:8010
+DATA_DIR=./data
+FFMPEG_PATH=ffmpeg
+FFPROBE_PATH=ffprobe
+JOB_QUEUE_BACKEND=background
+SPEAKER_MAP_TARGETS=Host A,Host B,Guest,Unknown
+```
+
+Local faster-whisper baseline:
 
 ```env
 TRANSCRIPTION_PROVIDER=faster-whisper
-TRANSCRIPTION_API_PROVIDER=openai
-TRANSCRIPTION_MODEL=
-TRANSCRIPTION_API_KEY=
 LOCAL_WHISPER_MODEL=small.en
 LOCAL_WHISPER_DEVICE=cpu
 LOCAL_WHISPER_COMPUTE_TYPE=int8
@@ -196,49 +119,16 @@ LOCAL_WHISPER_VAD_FILTER=true
 LOCAL_WHISPER_DOWNLOAD_ROOT=./data/models/whisper
 ```
 
-The local faster-whisper provider is the MVP baseline. Both API and local providers return the same segment shape: `start_time`, `end_time`, `text`, optional `word_timestamps`, optional `confidence`, `provider`, and `model_name`.
-
-## Milestone 3: Baseline Transcription
-
-Episode 25 is the first validated test case once it is normalized:
-
-```powershell
-Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/25/transcribe" -Method Post
-```
-
-The endpoint:
-
-- requires `normalized_audio_path`
-- loads the local faster-whisper model
-- stores full baseline text in `transcripts`
-- stores timestamped rows in `segments`
-- defaults `baseline_speaker` to `Unknown`
-- marks the episode `transcribed`
-- returns immediately with a queued job id; poll `/api/jobs/{job_id}` for completion
-
-The first run may download model files into:
-
-```text
-data/models/whisper
-```
-
-For CPU-only testing, start with:
+Optional API transcription hook:
 
 ```env
-LOCAL_WHISPER_MODEL=small.en
-LOCAL_WHISPER_DEVICE=cpu
-LOCAL_WHISPER_COMPUTE_TYPE=int8
+TRANSCRIPTION_PROVIDER=api
+TRANSCRIPTION_API_PROVIDER=openai
+TRANSCRIPTION_MODEL=
+TRANSCRIPTION_API_KEY=
 ```
 
-## Milestone 4: Speaker Diarization
-
-Diarization is optional and uses `pyannote.audio` locally. Before running it:
-
-1. Accept the model terms for `pyannote/speaker-diarization-community-1` on Hugging Face.
-2. Create a Hugging Face token with read access to that model.
-3. Put the token in `.env`.
-
-Recommended local settings:
+Optional diarization:
 
 ```env
 DIARIZATION_ENABLED=true
@@ -254,191 +144,280 @@ HF_HUB_DISABLE_XET=true
 HF_HUB_DOWNLOAD_TIMEOUT=60
 ```
 
-Run diarization for a normalized episode:
+Pyannote models may require accepting terms on Hugging Face and using a token
+with read access.
+
+## Start PostgreSQL And Redis
+
+From the repository root:
 
 ```powershell
-Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/25/diarize" -Method Post
+docker compose up -d
 ```
 
-The endpoint:
-
-- requires `normalized_audio_path`
-- loads the pyannote diarization pipeline
-- stores speaker turns in `speaker_turns`
-- writes RTTM output to `data/diarization/{episode_id}.rttm`
-- updates existing transcript segments with `SPEAKER_00`, `SPEAKER_01`, or `Unknown`
-- marks the episode `diarized`
-- returns immediately with a queued job id; poll `/api/jobs/{job_id}` for completion
-
-View saved turns:
+Verify both containers are healthy:
 
 ```powershell
-Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/25/speaker-turns"
+docker compose ps
+docker compose exec postgres pg_isready -U transcriber -d podcast_transcriber
+docker compose exec redis redis-cli ping
 ```
 
-## Milestone 5: Chunk Generation
+Expected results:
 
-Chunks are generated from existing transcript segments and speaker labels:
+- PostgreSQL status is `healthy`
+- `pg_isready` says `accepting connections`
+- Redis returns `PONG`
 
-```env
-CHUNK_MINIMUM_SECONDS=10
-CHUNK_TARGET_SECONDS=25
-CHUNK_MAXIMUM_SECONDS=35
-CHUNK_WRITE_AUDIO=true
-```
-
-Generate review chunks for a transcribed episode:
+Stop the services when you are done:
 
 ```powershell
-Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/25/chunks" -Method Post
+docker compose down
 ```
 
-View saved chunks:
+This keeps database data because Docker volumes remain. To delete all local
+database and Redis data, use `docker compose down -v`.
+
+## Backend Setup
+
+Create and activate a virtual environment:
 
 ```powershell
-Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/25/chunks"
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
 ```
 
-Listen to one saved chunk in the browser:
+Run the API:
+
+```powershell
+uvicorn app.main:app --reload --port 8010
+```
+
+Open:
 
 ```text
-http://localhost:8010/api/chunks/{chunk_id}/audio
+http://localhost:8010/health
+http://localhost:8010/docs
 ```
 
-The endpoint:
+If port `8000` is blocked on Windows, use `8010` as shown above.
 
-- requires transcript segments
-- writes rows to `chunks`
-- cuts WAV snippets to `data/chunks/{episode_id}/{chunk_number}.wav`
-- serves chunk audio to the episode detail page with native browser controls
-- uses `SPEAKER_00`, `SPEAKER_01`, `Unknown`, or `Mixed` as the baseline speaker
-- refuses to replace reviewed or edited chunks unless `force=true` is passed
-- marks the episode `chunked`
+## Frontend Setup
 
-## Milestone 6: Chunk Correction UI
-
-The episode detail page includes a review editor for each chunk:
-
-- audio playback
-- playback speed and replay controls
-- previous/next chunk context
-- corrected transcript text
-- corrected speaker label
-- speaker labels for Benjamin, Oren, Guest, Unknown, Overlap, Ad, Music, Skip, Mixed, plus detected machine labels
-- episode-level speaker mapping from labels like `SPEAKER_00` to human names
-- diarization/transcript split rows for mixed-speaker chunks
-- review status
-- reviewer notes
-- keyboard shortcuts while editing: `Ctrl+Enter` saves, `Alt+R` marks reviewed, `Alt+P` toggles playback
-
-When chunks are generated, the backend also creates `chunk_turns` rows. These rows are the editable speaker-specific spans inside a chunk. If word timestamps are available, turn rows are split by diarization boundaries at the word level. If word timestamps are unavailable, the app falls back to one editable row per transcript segment.
-
-Manual split workflow:
-
-1. In a turn textarea, select the words that should become their own speaker row.
-2. Click **Split Selection**.
-3. Set the speaker for each resulting row.
-4. Save the chunk.
-
-If no text is selected, the split button uses the cursor position and creates two rows.
-
-If you generated chunks before this feature existed, create missing split rows without deleting existing chunk corrections:
+In a second terminal:
 
 ```powershell
-Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/25/chunk-turns" -Method Post
+cd frontend
+npm install
+npm run dev
 ```
 
-Save one corrected chunk through the API:
+Open:
+
+```text
+http://localhost:3000/episodes
+```
+
+The Episodes page has an RSS input. Leave it blank to use the backend
+`RSS_FEED_URL` from `.env`, or paste another authorized feed URL for one-off
+ingestion.
+
+## Basic Workflow
+
+1. Start Docker, backend, and frontend.
+2. Ingest an authorized RSS feed from `/episodes`.
+3. Open an episode detail page.
+4. Download audio.
+5. Normalize audio to mono 16 kHz WAV.
+6. Transcribe with the configured provider.
+7. Optionally diarize speakers.
+8. Generate chunks.
+9. Review chunks in the Transcript Updater.
+10. Assign episodes to `train`, `validation`, or `test`.
+11. Export the reviewed dataset from `/exports`.
+12. Check future fine-tuning readiness from `/training`.
+
+## API Examples
+
+Ingest the feed configured in `.env`:
 
 ```powershell
-$body = @{
-  corrected_text = "Corrected transcript text"
-  corrected_speaker = "SPEAKER_00"
-  review_status = "reviewed"
-  notes = "Checked against audio"
-} | ConvertTo-Json
+$body = @{ rss_feed_url = $null } | ConvertTo-Json
 
 Invoke-RestMethod `
-  -Uri "http://localhost:8010/api/chunks/42" `
-  -Method Patch `
+  -Uri "http://localhost:8010/api/ingest/rss" `
+  -Method Post `
   -ContentType "application/json" `
   -Body $body
 ```
 
-Save turn-level corrections through the same endpoint:
+Download and normalize one episode:
 
 ```powershell
-$body = @{
-  review_status = "reviewed"
-  turns = @(
-    @{
-      id = 101
-      corrected_text = "Corrected text for this speaker span"
-      corrected_speaker = "SPEAKER_00"
-      review_status = "reviewed"
-      notes = "Boundary checked"
-    }
-  )
-} | ConvertTo-Json -Depth 4
-
-Invoke-RestMethod `
-  -Uri "http://localhost:8010/api/chunks/42" `
-  -Method Patch `
-  -ContentType "application/json" `
-  -Body $body
+Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/{episode_id}/download" -Method Post
+Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/{episode_id}/normalize" -Method Post
 ```
 
-Allowed review statuses:
+Transcribe:
 
-```text
-unreviewed
-reviewed
-needs_followup
-excluded
+```powershell
+Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/{episode_id}/transcribe" -Method Post
 ```
 
-## Milestone 7: Dataset Export
+Diarize, if enabled:
 
-The export page is available at:
-
-```text
-http://localhost:3000/exports
+```powershell
+Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/{episode_id}/diarize" -Method Post
 ```
 
-Create a reviewed dataset export:
+Generate chunks:
+
+```powershell
+Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/{episode_id}/chunks" -Method Post
+```
+
+Generate missing chunk turn rows:
+
+```powershell
+Invoke-RestMethod -Uri "http://localhost:8010/api/episodes/{episode_id}/chunk-turns" -Method Post
+```
+
+Create a dataset export:
 
 ```powershell
 Invoke-RestMethod -Uri "http://localhost:8010/api/exports/dataset" -Method Post
 ```
 
-Load the latest export manifest:
+Check training readiness:
 
 ```powershell
-Invoke-RestMethod -Uri "http://localhost:8010/api/exports/latest"
+Invoke-RestMethod -Uri "http://localhost:8010/api/training/readiness"
 ```
 
-Download split files:
+## Data And Generated Files
+
+Generated files are intentionally ignored by Git:
+
+- `data/raw_audio/`
+- `data/normalized_audio/`
+- `data/chunks/`
+- `data/transcripts/`
+- `data/diarization/`
+- `data/exports/`
+- `data/models/`
+
+The app stores paths to these files in PostgreSQL. If you delete generated audio
+files, you may need to rerun download, normalization, transcription, or chunking.
+
+## Review And Export Notes
+
+- Dataset export includes only chunks with `review_status=reviewed`.
+- If a chunk has speaker-specific turn rows, every turn row must also be
+  reviewed before that chunk is exportable.
+- Only episodes assigned to `train`, `validation`, or `test` are exported.
+- Episodes marked `unset` or `exclude` are skipped.
+- Speaker maps should use generic labels or locally meaningful names that you
+  are comfortable keeping in your private database.
+- The speaker-map dropdown is populated from `SPEAKER_MAP_TARGETS` in `.env` via
+  `GET /api/config/ui`, so real host names can appear locally without being
+  committed to Git.
+
+## Training Readiness
+
+The Training page is a gated placeholder for future Whisper fine-tuning. It does
+not train a model yet.
+
+It currently reports:
+
+- reviewed chunk count
+- reviewed duration
+- train, validation, and test coverage
+- training-ready chunks, meaning reviewed chunks whose split rows are also
+  reviewed
+- required minimum data before training should become available
+
+## Troubleshooting
+
+Docker image pull fails with `EOF`:
+
+```powershell
+docker compose pull
+docker pull postgres:16
+docker pull redis:7
+docker compose up -d
+```
+
+If this keeps happening, restart Docker Desktop and check network or proxy
+settings.
+
+PostgreSQL connection fails:
+
+```powershell
+docker compose ps
+docker compose exec postgres pg_isready -U transcriber -d podcast_transcriber
+```
+
+Make sure `DATABASE_URL` matches the `docker-compose.yml` credentials.
+
+Frontend cannot reach backend:
+
+```env
+NEXT_PUBLIC_API_BASE_URL=http://localhost:8010
+```
+
+Then restart the frontend dev server. Next.js reads `NEXT_PUBLIC_*` values at
+startup.
+
+New API route returns `Not Found`:
+
+Restart the backend. A stale `uvicorn --reload` process can keep serving old
+routes.
+
+Port is unavailable:
+
+Use another port and update `NEXT_PUBLIC_API_BASE_URL` if needed:
+
+```powershell
+uvicorn app.main:app --reload --port 8011
+```
+
+## Development Checks
+
+Backend tests:
+
+```powershell
+cd backend
+.\.venv\Scripts\Activate.ps1
+python -m unittest discover -s tests
+```
+
+Frontend checks:
+
+```powershell
+cd frontend
+npm run typecheck
+npm run build
+```
+
+Search for private values before pushing:
+
+```powershell
+rg "your-private-feed|private-guid|private-speaker-name"
+git status --short
+```
+
+## Git Hygiene
+
+`.env` is ignored by Git. Keep private values there:
 
 ```text
-http://localhost:8010/api/exports/files/train
-http://localhost:8010/api/exports/files/validation
-http://localhost:8010/api/exports/files/test
+<repo-root>\.env
 ```
 
-The exporter:
+`.env.example` is tracked by Git and should contain only safe placeholders.
 
-- includes only chunks with `review_status=reviewed`
-- includes turn-split chunks only when every turn is also `reviewed`
-- includes only episodes assigned to `train`, `validation`, or `test`
-- skips episodes marked `unset` or `exclude`
-- writes versioned files to `data/exports/{export_id}/train.jsonl`, `validation.jsonl`, and `test.jsonl`
-- writes `data/exports/{export_id}/manifest.json` and updates `data/exports/manifest.json` as the latest pointer
-- includes chunk text, audio path, timings, episode metadata, and speaker turns
-- includes manual-split provenance fields for corrected turn rows
-- resolves unmapped machine labels through the episode speaker map when available
-
-Assign episode splits on the Episodes page before exporting records.
-
-## Next Milestones
-
-1. Define the evaluation target and reporting workflow
+If private values were ever committed and pushed, removing them from current
+files is not enough to erase GitHub history. Rewrite repository history or rotate
+the exposed values if that matters for your use case.

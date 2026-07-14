@@ -9,7 +9,7 @@ import type { Episode, EpisodeSplit } from "@/types/episodes";
 import { SplitSelect } from "@/components/SplitSelect";
 import { StatusBadge } from "@/components/StatusBadge";
 
-const DEFAULT_FEED_URL = "https://anchor.fm/s/1d3661a0/podcast/rss";
+const DEFAULT_FEED_URL = "";
 
 export function EpisodesClient() {
   const [episodes, setEpisodes] = useState<Episode[]>([]);
@@ -98,6 +98,7 @@ export function EpisodesClient() {
             value={feedUrl}
             onChange={(event) => setFeedUrl(event.target.value)}
             aria-label="RSS feed URL"
+            placeholder="Leave blank to use backend RSS_FEED_URL"
           />
           <button
             className="button"

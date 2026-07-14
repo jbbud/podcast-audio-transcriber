@@ -10,6 +10,7 @@ import type {
   Segment,
   SpeakerTurn,
   TrainingReadiness,
+  UiConfig,
 } from "@/types/episodes";
 
 const API_BASE_URL =
@@ -79,9 +80,10 @@ export function updateChunk(
 }
 
 export function ingestRss(rssFeedUrl: string): Promise<IngestResponse> {
+  const trimmedFeedUrl = rssFeedUrl.trim();
   return request<IngestResponse>("/api/ingest/rss", {
     method: "POST",
-    body: JSON.stringify({ rss_feed_url: rssFeedUrl }),
+    body: JSON.stringify({ rss_feed_url: trimmedFeedUrl || null }),
   });
 }
 
@@ -97,6 +99,10 @@ export function getLatestDatasetExport(): Promise<DatasetExport | null> {
 
 export function getTrainingReadiness(): Promise<TrainingReadiness> {
   return request<TrainingReadiness>("/api/training/readiness");
+}
+
+export function getUiConfig(): Promise<UiConfig> {
+  return request<UiConfig>("/api/config/ui");
 }
 
 export function getDatasetExportFileUrl(split: string, exportId?: string): string {
